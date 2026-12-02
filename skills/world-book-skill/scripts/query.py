@@ -44,22 +44,28 @@ def load_json(path):
 
 
 def load_worldbook(path):
-    if not os.path.exists(path):
-        print("错误: 输入文件不存在", file=sys.stderr)
-        sys.exit(1)
     book = load_json(path)
-    if not isinstance(book, dict):
-        raise ValueError("Expected object")
-    entries = book.get("entries", {})
-    if not isinstance(entries, dict):
-        raise ValueError("Expected entry mapping")
-    for uid, entry in entries.items():
-        if not str(uid).isdigit() or not isinstance(entry, dict):
+    if not isinstance(book, dict) or not isinstance(book.get("entries"), (dict, list)):
+        raise ValueError("Expected standalone worldbook entries")
+    raw = book["entries"]
+    mapping = isinstance(raw, dict)
+    entries = {}
+    for key, entry in (raw.items() if mapping else enumerate(raw)):
+        if not isinstance(entry, dict):
             raise ValueError("Invalid entry")
+        uid = entry.get("uid", key)
+        if type(uid) not in (int, str) or not re.fullmatch(r"[0-9]+", str(uid)):
+            raise ValueError("Expected numeric UID")
+        canonical = str(int(uid))
+        if mapping and (not re.fullmatch(r"[0-9]+", key) or int(key) != int(uid)):
+            raise ValueError("Conflicting UID and mapping key")
+        if canonical in entries:
+            raise ValueError("Duplicate UID")
+        entries[canonical] = entry
         for key in ("content", "comment"):
             if not isinstance(entry.get(key, ""), str):
                 raise ValueError("Invalid text field")
-        keys = entry.get("key", [])
+        keys = entry.get("key", entry.get("keys", []))
         if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
             raise ValueError("Invalid keywords")
     name = book.get("name", None)
@@ -73,7 +79,7 @@ def build_summary(uid_str, entry):
         "comment": entry.get("comment", ""),
         "content_length": len(content),
         "content_preview": content[:80] + "..." if len(content) > 80 else content,
-        "keys": entry.get("key", []),
+        "keys": entry.get("key", entry.get("keys", [])),
         "position": entry.get("position", 0),
         "position_label": POSITION_LABELS.get(entry.get("position", 0), str(entry.get("position", "?"))),
         "constant": entry.get("constant", False),
@@ -93,7 +99,7 @@ def search_entries(entries, keyword):
     for uid_str, entry in entries.items():
         comment = entry.get("comment", "").lower()
         content = entry.get("content", "").lower()
-        keys = [k.lower() for k in entry.get("key", [])]
+        keys = [k.lower() for k in entry.get("key", entry.get("keys", []))]
 
         if keyword_lower in comment or keyword_lower in content or any(keyword_lower in k for k in keys):
             results[uid_str] = entry
@@ -189,10 +195,6 @@ def main():
 
     book, entries, name = load_worldbook(args.worldbook)
 
-    if not entries:
-        print("[]")
-        return
-
     # --uid 模式：输出指定条目的完整 JSON
     if args.uid is not None:
         uid_str = str(args.uid)
@@ -202,6 +204,10 @@ def main():
         entry = dict(entries[uid_str])
         entry["uid"] = int(uid_str)
         print(json.dumps(entry, ensure_ascii=False, indent=2))
+        return
+
+    if not entries:
+        print("[]")
         return
 
     # --resolve 模式：解析嵌套引用
@@ -235,7 +241,7 @@ def main():
                 "uid": int(uid_str),
                 "comment": e.get("comment", ""),
                 "content_length": len(e.get("content", "")),
-                "keys": e.get("key", []),
+                "keys": e.get("key", e.get("keys", [])),
                 "constant": e.get("constant", False),
                 "preventRecursion": e.get("preventRecursion", False),
                 "excludeRecursion": e.get("excludeRecursion", False),

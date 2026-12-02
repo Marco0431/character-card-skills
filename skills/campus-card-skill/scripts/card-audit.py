@@ -103,16 +103,16 @@ def audit(document, style="none"):
         return report
 
     if isinstance(entries, dict) and kind == "st-worldbook":
-        items = [(f"{ep}[{json.dumps(k, ensure_ascii=False)}]", v) for k, v in entries.items()]
+        items = [(f"{ep}[{json.dumps(k, ensure_ascii=False)}]", k, v) for k, v in entries.items()]
     elif isinstance(entries, list):
-        items = [(f"{ep}[{i}]", v) for i, v in enumerate(entries)]
+        items = [(f"{ep}[{i}]", i, v) for i, v in enumerate(entries)]
     else:
         error(ep, "Expected entry array (standalone ST also accepts object)")
         return report
 
     seen_ids, seen_content = set(), {}
     active_chars = constant_chars = conditional_chars = disabled = 0
-    for path, entry in items:
+    for path, container_key, entry in items:
         if not isinstance(entry, dict):
             error(path, "Expected entry object")
             continue
@@ -165,6 +165,18 @@ def audit(document, style="none"):
             constant = entry.get("constant", False) is True
             id_key = "uid" if kind == "st-worldbook" else "id"
             identity = entry.get(id_key)
+            if kind == "st-worldbook":
+                identity = entry.get("uid", container_key)
+                if type(identity) not in (str, int) or not re.fullmatch(r"[0-9]+", str(identity)):
+                    error(path + ".uid", "Expected nonnegative numeric UID")
+                    identity = None
+                else:
+                    identity = str(identity).lstrip("0") or "0"
+                    if isinstance(entries, dict) and (
+                        not re.fullmatch(r"[0-9]+", container_key)
+                        or (container_key.lstrip("0") or "0") != identity
+                    ):
+                        error(path + ".uid", "UID conflicts with mapping key")
             if identity is not None:
                 if type(identity) not in (str, int):
                     error(path + "." + id_key, "Expected string or integer ID")
