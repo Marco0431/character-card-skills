@@ -2,11 +2,13 @@
 import ast
 import hashlib
 import json
+import runpy
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = [ROOT / "skills" / skill / "scripts/query.py"
@@ -41,6 +43,32 @@ class PrivacyTests(unittest.TestCase):
                         self.assertEqual(data["worldbook"], "book.json")
                 after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in base.iterdir()}
                 self.assertEqual(before, after)
+
+    def test_list_ids_and_conflicts_agree_across_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "book.json"
+            path.write_text(json.dumps({"entries": [
+                {"content": "zero", "keys": ["alias"]}, {"uid": "7", "content": "seven"}]}))
+            for tool in TOOLS[:2]:
+                self.assertEqual(json.loads(self.run_tool(tool, path, "--uid", "7").stdout)["content"], "seven")
+                result = json.loads(self.run_tool(tool, path, "--search", "alias").stdout)
+                self.assertEqual(result["entries"][0]["uid"], 0)
+            for entries in ([{"uid": "01", "content": "a"}, {"content": "b"}],
+                            {"0": {"uid": 7, "content": "a"}}):
+                path.write_text(json.dumps({"entries": entries}))
+                for tool in TOOLS:
+                    self.assertNotEqual(self.run_tool(tool, path).returncode, 0, tool)
+            path.write_text('{"entries": {}}')
+            for tool in TOOLS[:2]:
+                self.assertEqual(self.run_tool(tool, path, "--uid", "7").returncode, 1)
+
+    def test_network_path_rejected_before_filesystem_calls(self):
+        for tool in TOOLS[:2]:
+            load = runpy.run_path(str(tool))["load_worldbook"]
+            with patch("os.path.exists", side_effect=AssertionError), patch(
+                "os.path.isfile", side_effect=AssertionError
+            ), self.assertRaises(ValueError):
+                load("//offline-fixture/share/book.json")
 
     def test_failures_do_not_disclose_paths_or_tracebacks(self):
         for tool in TOOLS:
